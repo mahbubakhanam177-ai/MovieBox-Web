@@ -74,7 +74,7 @@ export function LiveTV({ channels, onWatch }: { channels: Channel[]; onWatch: (c
       <div className="rail-head">
         <div>
           <h2 className="rail-title">Live TV &amp; IPTV</h2>
-          <p className="rail-sub">M3U-style channel wall, reborn in 3D. Viewer counts are simulated.</p>
+          <p className="rail-sub">A real HLS channel wall — Unified Live Stage is a true 24/7 broadcast, the rest are public test streams on rotation. Viewer counts are simulated.</p>
         </div>
       </div>
       <div className="channel-grid">
@@ -82,7 +82,7 @@ export function LiveTV({ channels, onWatch }: { channels: Channel[]; onWatch: (c
           <button key={c.id} className="channel-card tilt-wrap" onClick={() => onWatch(c)}>
             <div className="channel-inner">
               <GenerativePoster seed={c.id} title={c.name} meta={c.category} wide />
-              <span className="badge badge-kind live-badge">● LIVE</span>
+              <span className="badge badge-kind live-badge">{c.trueLive ? "● LIVE" : "● ALWAYS ON"}</span>
               <span className="badge viewers">{c.viewers} watching</span>
               <div className="channel-info">{c.blurb}</div>
             </div>
@@ -102,8 +102,9 @@ export function Footer() {
             Movie<span className="grad-text">Box</span> Web
           </div>
           <p className="dim">
-            A premium 3D reimagining of the terminal classic MovieBox-TUI: discover, preview and queue
-            movies, series, anime, Asian dramas and live channels from one interface.
+            A premium 3D reimagining of the terminal classic MovieBox-TUI. This web edition streams a real,
+            openly-licensed catalog — NASA films, public-domain classics and Blender open movies — from one
+            keyboard-first interface.
           </p>
           <div className="provider-strip">
             <span className="badge">MovieBox</span>
@@ -130,16 +131,17 @@ export function Footer() {
           <span className="dim">Favorites, history and themes live only in your browser&apos;s local storage.</span>
         </div>
         <div className="footer-col">
-          <h4>License</h4>
-          <span className="dim">Web edition built for this repository.</span>
-          <span className="dim">Upstream TUI: MIT OR Apache-2.0 (see LICENSE files).</span>
-          <span className="dim">Demo catalog metadata is illustrative only.</span>
+          <h4>Media &amp; license</h4>
+          <span className="dim">NASA footage is public domain (nasa.gov).</span>
+          <span className="dim">Classic films via Wikimedia Commons / public domain.</span>
+          <span className="dim">Blender open movies: CC-BY, Blender Foundation.</span>
+          <span className="dim">Live channels: public test streams, Apple &amp; Mux demo HLS.</span>
         </div>
       </div>
       <div className="footer-legal">
         <span>
-          This UI hosts and streams no media and stores nothing remotely; users are responsible for complying
-          with local laws.
+          All streams come from openly-licensed, free-to-distribute sources and play directly in your browser;
+          no accounts, no tracking. Users remain responsible for complying with local laws.
         </span>
         <span>© {new Date().getFullYear()} MovieBox-Web contributors</span>
       </div>

@@ -21,21 +21,21 @@ MovieBox-Web/
 
 ## The web edition
 
-A single-page, fully client-side showcase of the MovieBox experience:
+A single-page, fully client-side showcase of the MovieBox experience — **with a real, playable catalog**:
 
 - **Hero coverflow** — a 3D rotating poster ring with drag, arrows, auto-rotate and keyboard control.
-- **Discover catalog** — 59 curated demo titles across movies, TV series, anime and Asian dramas, with category tabs, genre chips, search and sorting.
-- **Generative cover art** — every poster and backdrop is rendered deterministically from the title (layered gradients, patterns, grain), so the app ships zero image assets and never shows a broken image.
-- **Detail modal** — resolution picker (4K / 1080p / 720p / 480p / Auto), multi-language subtitle chips, season and episode selection for series.
-- **Preview player** — a simulated full-screen player with seekable progress; watch progress feeds "Continue watching".
-- **Downloads drawer** — a parallel download queue with 3 workers, live speed readouts, pause / resume / cancel, mirroring the TUI's HTTP range engine.
-- **Live TV & IPTV** — a channel wall with simulated viewer counts.
+- **Discover catalog** — dozens of playable titles across Movies & Docs, Series, Animation and World Cinema, with category tabs, genre chips, search and sorting.
+- **Real streaming player** — every title plays actual media: NASA films and documentaries (public domain), public-domain classics via Wikimedia Commons (`His Girl Friday`, `The Immigrant`, `Steamboat Willie`, …), and Blender open movies (`Big Buck Bunny`, `Tears of Steel`, `Sintel`). MP4/WebM direct files and HLS both supported (hls.js), with buffering state, error recovery, resume-from-progress, mute, fullscreen and keyboard controls (`space`, `←`/`→` ±10 s, `M`, `F`).
+- **Real downloads** — the 3-worker download queue fetches actual files with streaming progress, HTTP-Range pause/resume, and saves the finished MP4/WebM to your device; if CORS blocks the in-app fetch it hands off to the browser's own downloader.
+- **Live TV & IPTV** — a real HLS channel wall: a true 24/7 live broadcast (Unified Streaming demo) plus Apple/Mux public test streams, with LIVE vs ALWAYS-ON badges and simulated viewer counts.
+- **Generative cover art** — every poster and backdrop is rendered deterministically from the title, so the app ships zero image assets and never shows a broken image.
+- **Detail modal** — resolution picker, subtitle chips, season and episode selection for series (real per-episode streams).
 - **Command palette** — press `/` (or `Ctrl/Cmd + K`) for the TUI's slash commands: `/help`, `/themes`, `/movies`, `/tv`, `/anime`, `/dramas`, `/live`, `/downloads`, `/favorites`.
 - **Keyboard-first** — `?` shortcuts, `T` themes, `D` downloads, `j` / `k` vim-style scrolling, `←` / `→` coverflow.
 - **10 themes** — Midnight Neon, Aurora, Sunset Ember, Crimson Reel, Emerald Noir, Cyber Lime, Royal Amethyst, Ocean Deep, Sakura Dusk, Mono Platinum.
 - **Local-first privacy** — favorites, history, downloads and theme live only in `localStorage`. Zero telemetry, zero analytics, no backend.
 
-> **Note:** the catalog metadata is demo content for illustration (publicly well-known titles with approximate ratings). The web edition does not host, scrape or stream any media — it is a UI. Wire it to your own provider endpoints if you build on it.
+> **Note:** all media in the web catalog comes from openly-licensed, free-to-distribute sources — NASA (public domain), Wikimedia Commons (public domain), Blender Foundation (CC-BY) and public HLS test streams. Nothing is scraped from paid providers. Wire the catalog to your own licensed provider endpoints if you build on it.
 
 ### Run the web app
 
@@ -71,4 +71,4 @@ See the [upstream repository](https://github.com/mesamirh/MovieBox-Tui) for Home
 
 ## Disclaimer
 
-Neither the TUI nor this web UI hosts or stores media. Users are responsible for complying with local laws.
+The web edition streams only openly-licensed media from its own catalog (NASA public-domain footage, public-domain films via Wikimedia Commons, Blender open movies, public test streams) and hosts or stores nothing itself. Users are responsible for complying with local laws.

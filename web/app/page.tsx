@@ -11,6 +11,7 @@ import { Rail, LiveTV, Footer } from "@/components/Sections";
 import { CHANNELS, TITLES } from "@/lib/catalog";
 import type { Channel, DownloadItem, Kind, Title } from "@/lib/types";
 import { useDownloads, useFavorites, useHistory, useTheme, toast } from "@/lib/store";
+import { downloadEngine } from "@/lib/downloader";
 
 type Tab = Kind | "all";
 type SortKey = "trending" | "rating" | "year" | "title";
@@ -18,10 +19,10 @@ type SortKey = "trending" | "rating" | "year" | "title";
 const TAB_ORDER: Array<Tab> = ["all", "movie", "tv", "anime", "drama", "live"];
 const TAB_LABEL: Record<Tab, string> = {
   all: "All",
-  movie: "Movies",
-  tv: "TV Series",
-  anime: "Anime",
-  drama: "Asian Dramas",
+  movie: "Movies & Docs",
+  tv: "Series",
+  anime: "Animation",
+  drama: "World Cinema",
   live: "Live TV",
 };
 
@@ -91,12 +92,27 @@ export default function Home() {
   const openDetail = useCallback((t: Title) => setDetail(t), []);
 
   const play = useCallback(
-    (t: Title, quality: string, subtitle: string, episode?: string, live = false) => {
+    (t: Title, quality: string, subtitle: string, episode?: string, live = false, srcOverride?: string) => {
+      let src = srcOverride;
+      if (!src) {
+        if (!live && t.episodeSrcs?.length) {
+          const m = episode?.match(/E(\d+)/);
+          const ep = m ? Number(m[1]) : 1;
+          src = t.episodeSrcs[(ep - 1) % t.episodeSrcs.length];
+        }
+        src = src || t.src;
+      }
+      if (!src) {
+        toast("No stream attached to this title", "⚠");
+        return;
+      }
       setDetail(null);
-      setPlayer({ title: t, quality, subtitle, episode, live });
-      if (!live) record(t.id, 2, episode);
+      const h = history.find((e) => e.id === t.id);
+      const resumePct = h && h.progress > 1 && h.progress < 95 ? h.progress : 0;
+      setPlayer({ title: t, quality, subtitle, episode, live, src, license: t.license, resumePct });
+      if (!live) record(t.id, Math.max(2, resumePct), episode);
     },
-    [record]
+    [record, history]
   );
 
   const watchChannel = useCallback(
@@ -109,17 +125,31 @@ export default function Home() {
         rating: 8.0,
         genres: [c.category],
         blurb: c.blurb,
-        quality: ["1080p"],
+        quality: ["HLS"],
         subs: ["English"],
+        src: c.src,
+        license: c.trueLive ? "True 24/7 broadcast" : "Public test stream · loops",
       };
-      setPlayer({ title: pseudo, quality: "1080p", subtitle: "English", live: true });
+      setPlayer({ title: pseudo, quality: "HLS", subtitle: "English", live: true, src: c.src, license: pseudo.license });
     },
     []
   );
 
   const download = useCallback(
     (t: Title, quality: string, episode?: string) => {
+      let src = t.src;
+      if (episode && t.episodeSrcs?.length) {
+        const m = episode.match(/E(\d+)/);
+        const ep = m ? Number(m[1]) : 1;
+        src = t.episodeSrcs[(ep - 1) % t.episodeSrcs.length];
+      }
+      if (!src) {
+        toast("No downloadable source for this title", "⚠");
+        return;
+      }
       const sizeMB = quality === "4K" ? 24500 + (t.id.length * 137) % 9000 : quality === "1080p" ? 8200 + (t.id.length * 89) % 3600 : quality === "720p" ? 4300 : 2100;
+      const safe = (s: string) => s.replace(/[^\w\s.-]+/g, "").replace(/\s+/g, ".").slice(0, 60);
+      const ext = src.toLowerCase().includes(".webm") ? "webm" : "mp4";
       const item: DownloadItem = {
         key: `${t.id}-${quality}-${episode ?? "full"}-${Date.now()}`,
         titleId: t.id,
@@ -127,11 +157,14 @@ export default function Home() {
         quality,
         sizeMB,
         progress: 0,
-        speedMbps: 12 + (t.id.length % 9),
+        speedMbps: 0,
         status: "queued",
+        src,
+        filename: `${safe(t.title)}${episode ? "." + safe(episode) : ""} [${quality}].${ext}`,
       };
       downloads.enqueue(item);
-      toast(`${episode ?? t.title} queued · ${quality}`, "⇩");
+      downloadEngine.start(item);
+      toast(`${episode ?? t.title} queued · fetching real file`, "⇩");
     },
     [downloads]
   );
@@ -223,8 +256,9 @@ export default function Home() {
               in one <span className="grad-text">gorgeous 3D box.</span>
             </h1>
             <p className="hero-sub">
-              Movies, series, anime, Asian dramas and live channels — with resolution and subtitle pickers,
-              a parallel download queue, ten themes and keyboard-first controls. Zero telemetry, everything
+              A real, playable catalog: NASA films and documentaries, public-domain classics, Blender open
+              movies and live HLS streams — with resolution and subtitle pickers, a parallel download queue
+              that saves actual files, ten themes and keyboard-first controls. Zero telemetry, everything
               stays on your device.
             </p>
             <div className="hero-ctas">
@@ -241,11 +275,11 @@ export default function Home() {
             <div className="hero-stats">
               <div className="stat glass">
                 <span className="stat-num">{TITLES.length}</span>
-                <span className="stat-label">demo titles</span>
+                <span className="stat-label">playable titles</span>
               </div>
               <div className="stat glass">
                 <span className="stat-num">{CHANNELS.length}</span>
-                <span className="stat-label">live channels</span>
+                <span className="stat-label">live streams</span>
               </div>
               <div className="stat glass">
                 <span className="stat-num">10</span>

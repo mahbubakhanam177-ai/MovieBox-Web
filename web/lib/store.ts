@@ -34,7 +34,10 @@ function write(key: string, value: unknown) {
 }
 
 /** Subscribe to a persisted store value; loads after mount to avoid SSR mismatch. */
-export function useStore<T>(key: string, fallback: T): [T, (v: T) => void, boolean] {
+export function useStore<T>(
+  key: string,
+  fallback: T
+): [T, (v: T | ((prev: T) => T)) => void, boolean] {
   const [value, setValue] = useState<T>(fallback);
   const [mounted, setMounted] = useState(false);
 
@@ -56,14 +59,18 @@ export function useStore<T>(key: string, fallback: T): [T, (v: T) => void, boole
   }, [key]);
 
   const set = useCallback(
-    (v: T) => {
-      write(key, v);
-      setValue(v);
+    (v: T | ((prev: T) => T)) => {
+      // Functional form reads the freshest persisted value, so patches that
+      // arrive out-of-band (e.g. the async download engine) merge correctly.
+      const next =
+        typeof v === "function" ? (v as (prev: T) => T)(read(key, fallback)) : v;
+      write(key, next);
+      setValue(next);
     },
-    [key]
+    [key, fallback]
   );
 
-  return [value, set, mounted];
+  return [value, set, mounted] as const;
 }
 
 /* ---------- favorites ---------- */
@@ -104,22 +111,24 @@ export function useHistory() {
 
 export function useDownloads() {
   const [items, setItems] = useStore<DownloadItem[]>(KEYS.downloads, []);
+
   const enqueue = useCallback(
-    (item: DownloadItem) => setItems([item, ...items.filter((i) => i.key !== item.key)]),
-    [items, setItems]
+    (item: DownloadItem) =>
+      setItems((prev) => [item, ...prev.filter((i) => i.key !== item.key)]),
+    [setItems]
   );
   const update = useCallback(
     (key: string, patch: Partial<DownloadItem>) =>
-      setItems(items.map((i) => (i.key === key ? { ...i, ...patch } : i))),
-    [items, setItems]
+      setItems((prev) => prev.map((i) => (i.key === key ? { ...i, ...patch } : i))),
+    [setItems]
   );
   const remove = useCallback(
-    (key: string) => setItems(items.filter((i) => i.key !== key)),
-    [items, setItems]
+    (key: string) => setItems((prev) => prev.filter((i) => i.key !== key)),
+    [setItems]
   );
   const clearDone = useCallback(
-    () => setItems(items.filter((i) => i.status !== "done")),
-    [items, setItems]
+    () => setItems((prev) => prev.filter((i) => i.status !== "done")),
+    [setItems]
   );
   return { items, enqueue, update, remove, clearDone, setItems };
 }

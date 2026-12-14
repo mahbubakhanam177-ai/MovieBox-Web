@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type HlsType from "hls.js";
 import type { Title } from "@/lib/types";
 import { GenerativePoster } from "./GenerativePoster";
 
@@ -10,6 +11,11 @@ export interface PlayerSpec {
   subtitle: string;
   episode?: string;
   live?: boolean;
+  /** Resolved media URL (mp4/webm direct file, or m3u8 for HLS). */
+  src: string;
+  license?: string;
+  /** Previously watched percent (0-100) to resume from. */
+  resumePct?: number;
 }
 
 function episodeLabel(t: Title, season: number, ep: number): string {
@@ -52,7 +58,7 @@ export default function DetailModal({
     };
   }, [onClose]);
 
-  const kindLabel = title.kind === "tv" ? "TV Series" : title.kind === "drama" ? "Asian Drama" : title.kind === "anime" ? "Anime" : "Movie";
+  const kindLabel = title.kind === "tv" ? "Series" : title.kind === "drama" ? "World Cinema" : title.kind === "anime" ? "Animation" : "Movie";
 
   return (
     <div className="overlay" onClick={onClose}>
@@ -162,7 +168,7 @@ export default function DetailModal({
                 onPlay(title, quality, sub, isSeries && pickedEpLabel ? pickedEpLabel : undefined)
               }
             >
-              ▶ Play in preview player
+              ▶ Play now
             </button>
             <button
               className="btn btn-ghost"
@@ -176,8 +182,9 @@ export default function DetailModal({
           </div>
 
           <p className="modal-note">
-            Demo player — this UI edition streams nothing itself and hosts no media. Wire it to your own provider
-            endpoints, exactly like the TUI does.
+            Streams real, openly-licensed media (NASA films, public-domain classics, Blender open movies)
+            straight from their CDNs — nothing is faked. Swap the catalog for your own provider endpoints,
+            exactly like the TUI does.
           </p>
         </div>
       </div>
@@ -185,86 +192,319 @@ export default function DetailModal({
   );
 }
 
-/** Simulated full-screen player with ticking progress bar. */
+/** Real full-screen player: streams MP4/WebM direct files and HLS (hls.js) live or on demand. */
 export function Player({ spec, onClose, onProgress }: { spec: PlayerSpec; onClose: () => void; onProgress: (id: string, p: number, ep?: string) => void }) {
-  const [playing, setPlaying] = useState(true);
-  const [pos, setPos] = useState(spec.live ? 0.82 : 0.02);
-  const total = spec.live ? 0 : 7200; // 2h in seconds (demo)
-  const label = spec.live ? "LIVE" : fmt(pos * total);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const hlsRef = useRef<HlsType | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [muted, setMuted] = useState(false);
+  const [pos, setPos] = useState(0);
+  const [dur, setDur] = useState(0);
+  const [state, setState] = useState<"loading" | "ready" | "error">("loading");
+  const [errMsg, setErrMsg] = useState("");
+  const seekable = !spec.live && dur > 0 && Number.isFinite(dur);
+  const isHls = spec.src.includes(".m3u8");
+
+  const destroyHls = useCallback(() => {
+    if (hlsRef.current) {
+      hlsRef.current.destroy();
+      hlsRef.current = null;
+    }
+  }, []);
+
+  // Attach the source (HLS via hls.js when the browser lacks native support).
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    let cancelled = false;
+    setState("loading");
+    setErrMsg("");
+    setPos(0);
+    setDur(0);
+    destroyHls();
+
+    const tryPlay = () => {
+      if (cancelled) return;
+      v.play()
+        .then(() => {
+          if (!cancelled) setPlaying(true);
+        })
+        .catch(() => {
+          // Autoplay with sound can be refused; retry muted.
+          v.muted = true;
+          setMuted(true);
+          v.play()
+            .then(() => !cancelled && setPlaying(true))
+            .catch(() => {
+              if (!cancelled) {
+                setPlaying(false);
+                setState("ready");
+              }
+            });
+        });
+    };
+
+    const onCanPlay = () => {
+      if (cancelled) return;
+      setState("ready");
+      tryPlay();
+    };
+    const onWaiting = () => !cancelled && setState("loading");
+    const onPlaying = () => {
+      if (cancelled) return;
+      setState("ready");
+      setPlaying(true);
+    };
+    const onPause = () => !cancelled && setPlaying(false);
+    const onTime = () => !cancelled && setPos(v.currentTime);
+    const onMeta = () => {
+      if (cancelled) return;
+      setDur(v.duration || 0);
+      const pct = spec.resumePct ?? 0;
+      if (!spec.live && pct > 0 && pct < 95 && Number.isFinite(v.duration)) {
+        v.currentTime = (pct / 100) * v.duration;
+      }
+    };
+    const onError = () => {
+      if (cancelled) return;
+      setState("error");
+      setErrMsg("The stream could not be loaded. Check your connection and retry.");
+    };
+
+    v.addEventListener("canplay", onCanPlay);
+    v.addEventListener("waiting", onWaiting);
+    v.addEventListener("playing", onPlaying);
+    v.addEventListener("pause", onPause);
+    v.addEventListener("timeupdate", onTime);
+    v.addEventListener("loadedmetadata", onMeta);
+    v.addEventListener("error", onError);
+
+    if (!isHls || v.canPlayType("application/vnd.apple.mpegurl")) {
+      v.src = spec.src;
+      v.load();
+    } else {
+      import("hls.js")
+        .then(({ default: Hls }) => {
+          if (cancelled || !Hls.isSupported()) {
+            if (!cancelled && !Hls.isSupported()) {
+              setState("error");
+              setErrMsg("HLS playback is not supported in this browser.");
+            }
+            return;
+          }
+          const hls = new Hls({ maxBufferLength: 30, enableWorker: true });
+          hlsRef.current = hls;
+          hls.loadSource(spec.src);
+          hls.attachMedia(v);
+          hls.on(Hls.Events.ERROR, (_e, data) => {
+            if (cancelled) return;
+            if (data.fatal) {
+              if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                hls.recoverMediaError();
+              } else {
+                setState("error");
+                setErrMsg(
+                  data.type === Hls.ErrorTypes.NETWORK_ERROR
+                    ? "The live stream could not be reached. It may be offline right now."
+                    : "Playback failed on this stream."
+                );
+              }
+            }
+          });
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setState("error");
+            setErrMsg("Could not initialize the stream engine.");
+          }
+        });
+    }
+
+    return () => {
+      cancelled = true;
+      destroyHls();
+      v.removeEventListener("canplay", onCanPlay);
+      v.removeEventListener("waiting", onWaiting);
+      v.removeEventListener("playing", onPlaying);
+      v.removeEventListener("pause", onPause);
+      v.removeEventListener("timeupdate", onTime);
+      v.removeEventListener("loadedmetadata", onMeta);
+      v.removeEventListener("error", onError);
+      v.removeAttribute("src");
+      v.load();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spec.src, spec.live, spec.resumePct]);
+
+  const pctOf = () => (seekable && dur > 0 ? Math.round((pos / dur) * 100) : 0);
+
+  const close = useCallback(() => {
+    const pct = pctOf();
+    if (!spec.live && pct > 0) {
+      onProgress(spec.title.id, pct, spec.episode);
+    }
+    onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spec, onClose, onProgress, pos, dur]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        close();
+        return;
+      }
+      const v = videoRef.current;
+      if (!v) return;
+      if (e.key === " " || e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        toggle();
+      } else if (e.key === "ArrowLeft" && seekable) {
+        v.currentTime = Math.max(0, v.currentTime - 10);
+      } else if (e.key === "ArrowRight" && seekable) {
+        v.currentTime = Math.min(dur, v.currentTime + 10);
+      } else if (e.key.toLowerCase() === "m") {
+        v.muted = !v.muted;
+        setMuted(v.muted);
+      } else if (e.key.toLowerCase() === "f") {
+        toggleFullscreen();
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [close, seekable, dur]);
 
-  useEffect(() => {
-    if (!playing || spec.live) return;
-    const t = setInterval(() => {
-      setPos((p) => {
-        const next = p + 12 / total;
-        if (next >= 1) {
-          clearInterval(t);
-          setPlaying(false);
-          return 1;
-        }
-        return next;
+  const toggle = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      v.play().catch(() => {
+        v.muted = true;
+        setMuted(true);
+        v.play().catch(() => undefined);
       });
-    }, 500);
-    return () => clearInterval(t);
-  }, [playing, spec.live, total]);
+    } else {
+      v.pause();
+    }
+  };
 
-  const close = () => {
-    if (!spec.live) onProgress(spec.title.id, Math.round(pos * 100), spec.episode);
-    onClose();
+  const toggleFullscreen = () => {
+    const el = stageRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => undefined);
+    } else {
+      el.requestFullscreen?.().catch(() => undefined);
+    }
+  };
+
+  const toggleMute = () => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.muted = !v.muted;
+    setMuted(v.muted);
+    if (!v.muted) v.play().catch(() => undefined);
   };
 
   const seek = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (spec.live) return;
+    if (!seekable) return;
+    const v = videoRef.current;
+    if (!v) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    setPos(Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)));
+    const frac = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    v.currentTime = frac * dur;
+    setPos(frac * dur);
   };
+
+  const label = spec.live ? "● live" : fmt(pos);
+  const posPct = seekable ? (pos / dur) * 100 : spec.live ? 100 : 0;
 
   return (
     <div className="overlay overlay-dark" onClick={close}>
       <div className="player" onClick={(e) => e.stopPropagation()}>
-        <div className="player-screen">
-          <GenerativePoster seed={spec.title.id} title="" wide />
+        <div className="player-screen" ref={stageRef}>
+          <video
+            ref={videoRef}
+            className="player-video"
+            playsInline
+            autoPlay
+            preload="auto"
+            onClick={toggle}
+            onDoubleClick={toggleFullscreen}
+          />
+          {!spec.live && <GenerativePoster seed={spec.title.id} title="" wide />}
           <div className="player-dim" />
           <div className="player-top">
-            <span className={`badge badge-kind ${spec.live ? "live-badge" : ""}`}>{spec.live ? "● LIVE" : "PREVIEW"}</span>
-            <span className="player-title">{spec.title.title}</span>
+            <span className={`badge badge-kind ${spec.live ? "live-badge" : ""}`}>
+              {spec.live ? "● LIVE" : isHls ? "HLS" : "STREAM"}
+            </span>
+            <span className="player-title">
+              {spec.title.title}
+              {spec.episode ? ` · ${spec.episode}` : ""}
+            </span>
             <span className="player-quality">{spec.quality}</span>
           </div>
-          {spec.subtitle !== "Off" && playing && (
-            <div className="player-caption">
-              Subtitles: {spec.subtitle} {spec.episode ? `· ${spec.episode}` : ""}
+          {state === "loading" && (
+            <div className="player-loading">
+              <div className="spinner" />
+              <span>Buffering…</span>
             </div>
           )}
-          <button
-            className={`player-big ${playing ? "playing" : ""}`}
-            onClick={() => setPlaying((p) => !p)}
-            aria-label={playing ? "Pause" : "Play"}
-          >
-            {playing ? "❚❚" : "▶"}
-          </button>
+          {state === "error" && (
+            <div className="player-error">
+              <p className="player-error-title">Playback unavailable</p>
+              <p className="player-error-msg">{errMsg}</p>
+              <div className="player-error-actions">
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    setState("loading");
+                    if (hlsRef.current) {
+                      hlsRef.current.destroy();
+                      hlsRef.current = null;
+                    }
+                    v.load();
+                  }}
+                >
+                  ⟳ Retry
+                </button>
+                <a className="btn btn-ghost" href={spec.src} target="_blank" rel="noreferrer">
+                  Open stream ↗
+                </a>
+              </div>
+            </div>
+          )}
+          {state === "ready" && !playing && (
+            <button className="player-big" onClick={toggle} aria-label="Play">
+              ▶
+            </button>
+          )}
         </div>
         <div className="player-bar">
-          <button className="icon-btn" onClick={() => setPlaying((p) => !p)}>
+          <button className="icon-btn" onClick={toggle} aria-label={playing ? "Pause" : "Play"}>
             {playing ? "❚❚" : "▶"}
           </button>
-          <span className="player-time">{spec.live ? "● live" : label}</span>
-          <div className={`player-track ${spec.live ? "disabled" : ""}`} onClick={seek}>
-            <div className="player-track-fill" style={{ width: `${pos * 100}%` }} />
-            <div className="player-knob" style={{ left: `${pos * 100}%` }} />
+          <span className="player-time">{label}</span>
+          <div className={`player-track ${seekable ? "" : "disabled"}`} onClick={seek}>
+            <div className="player-track-fill" style={{ width: `${posPct}%` }} />
+            <div className="player-knob" style={{ left: `${posPct}%` }} />
           </div>
-          <span className="player-time">{spec.live ? spec.title.title : fmt(total)}</span>
+          <span className="player-time">{spec.live ? "stream" : seekable ? fmt(dur) : "—"}</span>
           <span className="player-sub">{spec.subtitle !== "Off" ? `CC ${spec.subtitle}` : "CC off"}</span>
+          <button className="icon-btn" onClick={toggleMute} aria-label={muted ? "Unmute" : "Mute"}>
+            {muted ? "🔇" : "🔊"}
+          </button>
+          <button className="icon-btn" onClick={toggleFullscreen} aria-label="Fullscreen">
+            ⛶
+          </button>
           <button className="icon-btn" onClick={close} aria-label="Close player">
             ✕
           </button>
         </div>
+        {spec.license && <div className="player-license">{spec.license}</div>}
       </div>
     </div>
   );

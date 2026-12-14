@@ -5,9 +5,11 @@ import type { Title } from "@/lib/types";
 import { THEMES } from "@/lib/themes";
 import { findTitle, searchTitles } from "@/lib/catalog";
 import type { DownloadItem } from "@/lib/types";
+import { downloadEngine } from "@/lib/downloader";
+import { toast } from "@/lib/store";
 import { GenerativePoster } from "./GenerativePoster";
 
-/* ---------------- Downloads drawer (parallel engine, mirrors the TUI downloader) ---------------- */
+/* ---------------- Downloads drawer (real fetch engine, mirrors the TUI downloader) ---------------- */
 
 export function DownloadsDrawer({
   open,
@@ -26,13 +28,36 @@ export function DownloadsDrawer({
   remove: (key: string) => void;
   clearDone: () => void;
 }) {
-  const MAX_WORKERS = 3;
+  const MAX_WORKERS = downloadEngine.MAX;
 
-  // Keep a live ref so the simulation tick always reads fresh state and writes once.
   const itemsRef = useRef<DownloadItem[]>(items);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+
+  // Bind the engine; `update` is recreated whenever the items list changes,
+  // so the engine always patches the freshest state (a stale closure would wipe the queue).
+  useEffect(() => {
+    downloadEngine.bind(update);
+  }, [update]);
+
+  // Reset anything left mid-flight from a previous session (the engine lives in
+  // memory, so orphans resume only on user request) and drop legacy simulated items.
+  useEffect(() => {
+    const cur = itemsRef.current;
+    const stale = cur.some((i) => i.status === "downloading" || i.status === "queued");
+    const legacy = cur.some((i) => !i.src && i.status !== "done");
+    if (stale || legacy) {
+      setItems(
+        cur
+          .filter((i) => !!i.src || i.status === "done")
+          .map((i) =>
+            i.status === "downloading" || i.status === "queued" ? { ...i, status: "paused" as const, speedMbps: 0 } : i
+          )
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -41,38 +66,18 @@ export function DownloadsDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
-  // Simulation tick: promote queued items, advance active workers, jitter speed.
-  useEffect(() => {
-    if (!open) return;
-    const t = setInterval(() => {
-      const cur = itemsRef.current;
-      const active = cur.filter((i) => i.status === "downloading").length;
-      let slots = Math.max(0, MAX_WORKERS - active);
-      let dirty = false;
-      const next = cur.map((i) => {
-        if (i.status === "queued" && slots > 0) {
-          slots--;
-          dirty = true;
-          return { ...i, status: "downloading" as const };
-        }
-        if (i.status === "downloading") {
-          dirty = true;
-          const speed = Math.max(6, Math.min(28, i.speedMbps + (Math.random() * 8 - 4)));
-          const nextP = i.progress + (speed / i.sizeMB) * 100 * 0.9;
-          if (nextP >= 100) return { ...i, progress: 100, speedMbps: 0, status: "done" as const };
-          return { ...i, progress: nextP, speedMbps: speed };
-        }
-        return i;
-      });
-      if (dirty) setItems(next);
-    }, 650);
-    return () => clearInterval(t);
-  }, [open, setItems]);
-
   const downloading = items.filter((i) => i.status === "downloading").length;
   const queued = items.filter((i) => i.status === "queued").length;
   const totalPct =
     items.length === 0 ? 0 : Math.round(items.reduce((a, i) => a + i.progress, 0) / items.length);
+
+  const pause = (key: string) => downloadEngine.pause(key);
+  const resume = (item: DownloadItem) => downloadEngine.resume(item);
+  const cancel = (item: DownloadItem) => {
+    downloadEngine.cancel(item.key);
+    remove(item.key);
+    toast(`${item.label} cancelled`, "✕");
+  };
 
   return (
     <div className={`drawer ${open ? "open" : ""}`}>
@@ -80,7 +85,7 @@ export function DownloadsDrawer({
         <div>
           <h3>Downloads</h3>
           <p className="drawer-sub">
-            {MAX_WORKERS} parallel workers · {downloading} active · {queued} queued
+            {MAX_WORKERS} parallel workers · {downloading} active · {queued} queued · real files
           </p>
         </div>
         <button className="icon-btn" onClick={onClose} aria-label="Close downloads">
@@ -102,7 +107,10 @@ export function DownloadsDrawer({
         {items.length === 0 && (
           <div className="drawer-empty">
             <p>Nothing downloading yet.</p>
-            <p className="dim">Open any title and press “Download” — episodes or seasons queue here with pause and resume, just like the TUI engine.</p>
+            <p className="dim">
+              Open any title and press “Download” — the file is fetched for real, with live progress,
+              pause and resume. Finished downloads are saved straight to your device.
+            </p>
           </div>
         )}
         {items.map((i) => {
@@ -120,8 +128,10 @@ export function DownloadsDrawer({
                   <span className={`dl-status s-${i.status}`}>{i.status}</span>
                 </div>
                 <div className="dl-meta-row">
-                  {i.label} · {i.quality} · {(i.sizeMB / 1024).toFixed(1)} GB
-                  {i.status === "downloading" && ` · ${i.speedMbps.toFixed(0)} MB/s`}
+                  {i.label} · {i.quality} · {i.sizeMB < 1024 ? `${i.sizeMB.toFixed(0)} MB` : `${(i.sizeMB / 1024).toFixed(1)} GB`}
+                  {i.status === "downloading" && ` · ${i.speedMbps.toFixed(1)} MB/s`}
+                  {i.status === "done" && i.external && " · saved via browser"}
+                  {i.status === "done" && !i.external && " · saved to your device"}
                 </div>
                 <div className="progress-track">
                   <div className="progress-fill" style={{ width: `${i.progress}%` }} />
@@ -129,18 +139,18 @@ export function DownloadsDrawer({
                 <div className="dl-foot-row">
                   <span>{i.progress.toFixed(0)}%</span>
                   <div className="dl-actions">
-                    {i.status === "downloading" && (
-                      <button className="link-btn" onClick={() => update(i.key, { status: "paused" })}>
+                    {(i.status === "downloading" || i.status === "queued") && (
+                      <button className="link-btn" onClick={() => pause(i.key)}>
                         Pause
                       </button>
                     )}
                     {i.status === "paused" && (
-                      <button className="link-btn" onClick={() => update(i.key, { status: "downloading" })}>
+                      <button className="link-btn" onClick={() => resume(i)}>
                         Resume
                       </button>
                     )}
                     {i.status !== "done" && (
-                      <button className="link-btn danger" onClick={() => remove(i.key)}>
+                      <button className="link-btn danger" onClick={() => cancel(i)}>
                         Cancel
                       </button>
                     )}

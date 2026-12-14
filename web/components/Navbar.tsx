@@ -3,10 +3,10 @@
 import type { Kind } from "@/lib/types";
 
 const KIND_LABEL: Record<Kind, string> = {
-  movie: "Movies",
-  tv: "TV Series",
-  anime: "Anime",
-  drama: "Asian Dramas",
+  movie: "Movies & Docs",
+  tv: "Series",
+  anime: "Animation",
+  drama: "World Cinema",
   live: "Live TV",
 };
 

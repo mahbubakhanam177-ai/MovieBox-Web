@@ -9,6 +9,7 @@
     "start": "next start -H 0.0.0.0 -p 3000"
   },
   "dependencies": {
+    "hls.js": "^1.7.5",
     "next": "^15.4.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
